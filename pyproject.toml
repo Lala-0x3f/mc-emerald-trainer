@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mc_emerald_trainer"
+version = "0.1.0"
+description = "基于 diamond 扩容的 Emerald-S 训练器（导出可用于 minecraft-schematic-generator）"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.26",
+  "h5py>=3.10",
+  "tqdm>=4.66",
+  "pydantic>=2.7",
+  "safetensors>=0.4",
+  "huggingface-hub>=0.24",
+]
+
+[project.optional-dependencies]
+data = [
+  "schempy>=0.0.12",
+  "PyMCTranslate",
+  "amulet-core>=1.9.0",
+  "amulet-nbt",
+]
+train = [
+  "lightning>=2.2,<2.3",
+  "tensorboard>=2.17",
+]
+dev = [
+  "pytest>=8.2",
+  "ruff>=0.6",
+]
+all = [
+  "mc_emerald_trainer[data,train,dev]",
+]
+
+[project.scripts]
+met = "mc_emerald_trainer.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mc_emerald_trainer"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
