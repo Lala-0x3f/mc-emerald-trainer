@@ -23,6 +23,22 @@ class JsonProgressCallback(L.Callback):
         self._output_path.parent.mkdir(parents=True, exist_ok=True)
         self._static_info = static_info or {}
 
+    def _serialize_metrics(self, metrics: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in (metrics or {}).items():
+            try:
+                if hasattr(v, "detach"):
+                    v = v.detach()
+                if hasattr(v, "cpu"):
+                    v = v.cpu()
+                if hasattr(v, "item"):
+                    v = v.item()
+            except Exception:
+                pass
+            if isinstance(v, (int, float, str, bool)) or v is None:
+                out[str(k)] = v
+        return out
+
     def _write(self, snapshot: ProgressSnapshot, extra: dict[str, Any] | None = None) -> None:
         payload: dict[str, Any] = {
             "stage": snapshot.stage,
@@ -57,7 +73,7 @@ class JsonProgressCallback(L.Callback):
         )
 
     def on_train_batch_end(self, trainer: L.Trainer, pl_module: L.LightningModule, outputs, batch, batch_idx: int) -> None:
-        if trainer.global_step % max(int(trainer.log_every_n_steps), 10) != 0:
+        if trainer.global_step % max(int(trainer.log_every_n_steps), 1) != 0:
             return
         self._write(
             ProgressSnapshot(
@@ -65,7 +81,8 @@ class JsonProgressCallback(L.Callback):
                 epoch=int(trainer.current_epoch),
                 global_step=int(trainer.global_step),
                 estimated_total_steps=int(getattr(trainer, "estimated_stepping_batches", 0)) or None,
-            )
+            ),
+            extra={"metrics": self._serialize_metrics(getattr(trainer, "callback_metrics", {}) or {})},
         )
 
     def on_fit_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
@@ -75,6 +92,6 @@ class JsonProgressCallback(L.Callback):
                 epoch=int(trainer.current_epoch),
                 global_step=int(trainer.global_step),
                 estimated_total_steps=int(getattr(trainer, "estimated_stepping_batches", 0)) or None,
-            )
+            ),
+            extra={"metrics": self._serialize_metrics(getattr(trainer, "callback_metrics", {}) or {})},
         )
-

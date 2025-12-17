@@ -96,6 +96,10 @@ met build-dataset `
 
 - Linux：`scripts/start_linux.sh`
 - Windows：`scripts/start_win.ps1`
+- 本地（building-dataset）：`scripts/start_local_building_dataset_linux.sh` / `scripts/start_local_building_dataset_win.ps1`
+- Modal（building-dataset）：`scripts/start_modal_linux.sh` / `scripts/start_modal_win.ps1`（需先 `pip install modal` + `modal setup`）
+- Modal 冒烟测试（使用仓库 `./test/*.schem`，最快参数，只验证链路无报错）：`scripts/smoke_modal_linux.sh` / `scripts/smoke_modal_win.ps1`
+- Modal 测试2（快速过拟合：loss 尽快接近 0，用于验证训练逻辑）：`scripts/overfit_modal_linux.sh` / `scripts/overfit_modal_win.ps1`
 
 两者都会按如下约定工作：
 

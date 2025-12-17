@@ -47,6 +47,34 @@ def _resolve_path_maybe_under_root(raw: str, project_root: Path | None) -> Path:
     return p
 
 
+def _auto_find_itemswapper_v2_dir(project_root: Path | None) -> Path | None:
+    """
+    尝试在 monorepo 中自动定位 ItemSwapper 的 palettes 根目录：
+    `ItemSwapper/src/main/resources/resourcepacks/default/assets/itemswapper/itemgroups/v2`
+    """
+
+    if project_root is None:
+        return None
+
+    for base in [project_root] + list(project_root.parents):
+        p = (
+            base
+            / "ItemSwapper"
+            / "src"
+            / "main"
+            / "resources"
+            / "resourcepacks"
+            / "default"
+            / "assets"
+            / "itemswapper"
+            / "itemgroups"
+            / "v2"
+        )
+        if p.exists() and p.is_dir():
+            return p
+    return None
+
+
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="met", description="MC Emerald Trainer 命令行工具")
     sub = p.add_subparsers(dest="cmd", required=False)
@@ -91,6 +119,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="当输入文件缺少 DataVersion 时使用（Axiom/Craftpilot 使用的 int）",
     )
     ds.add_argument("--samples-per-file", type=int, default=32)
+    ds.add_argument("--sample-size", type=int, default=15, help="训练样本 cube 边长（默认 15，即 15^3）")
     ds.add_argument("--min-non-air", type=int, default=30)
     ds.add_argument("--seed", type=int, default=0)
     ds.add_argument(
@@ -117,6 +146,9 @@ def _build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--grad-accum", type=int, default=1, help="梯度累积步数（用于控制显存）")
     tr.add_argument("--lr", type=float, default=1e-5)
     tr.add_argument("--weight-decay", type=float, default=0.01)
+    tr.add_argument("--warmup-steps", type=int, default=0, help="学习率线性预热步数（0 表示不启用）")
+    tr.add_argument("--grad-clip-val", type=float, default=0.0, help="梯度裁剪阈值（<=0 表示不启用）")
+    tr.add_argument("--log-every-n-steps", type=int, default=10, help="Lightning 日志/回调写入频率（步）")
     tr.add_argument("--seed", type=int, default=0)
     tr.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
     tr.add_argument(
@@ -128,6 +160,44 @@ def _build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--min-mask", type=int, default=8)
     tr.add_argument("--max-mask", type=int, default=64)
     tr.add_argument("--mask-allow-air", action="store_true", default=False, help="允许遮罩 air（不推荐）")
+
+    tr.add_argument(
+        "--layer-masks",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="启用逐层（阶段式）mask（X/Y/Z 三轴遍历）",
+    )
+    tr.add_argument(
+        "--major-mask",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="启用主要方块随机 mask（仅非空气中占比前 K）",
+    )
+    tr.add_argument(
+        "--roof-mask",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="启用 roof mask（仅上方是空气的方块）",
+    )
+
+    tr.add_argument("--rare-protect-n", type=int, default=3, help="cube 内出现次数 < N 的 token 绝不参与 mask")
+    tr.add_argument("--layer-min-remaining-non-air", type=float, default=0.15)
+    tr.add_argument("--layer-max-remaining-non-air", type=float, default=0.90)
+
+    tr.add_argument("--major-topk", type=int, default=3)
+    tr.add_argument("--major-min-mask", type=int, default=32)
+    tr.add_argument("--major-max-mask", type=int, default=256)
+
+    tr.add_argument("--roof-min-mask", type=int, default=32)
+    tr.add_argument("--roof-max-mask", type=int, default=256)
+
+    tr.add_argument(
+        "--itemswapper-palettes-dir",
+        default="auto",
+        help="ItemSwapper palettes 根目录（v2）。默认 auto：尝试在 monorepo 中自动定位",
+    )
+    tr.add_argument("--palette-loss-weight", type=float, default=0.0, help="ItemSwapper palette embedding 拉近正则权重")
+    tr.add_argument("--palette-pairs-per-step", type=int, default=128, help="每步采样多少对 token 做 palette 正则")
     return p
 
 
@@ -204,6 +274,7 @@ def app() -> None:
         output_path = _resolve_path_maybe_under_root(str(args.output), project_root)
 
         opts = BuildOptions(
+            sample_size=int(args.sample_size),
             samples_per_file=int(args.samples_per_file),
             min_non_air_blocks=int(args.min_non_air),
             seed=int(args.seed),
@@ -232,9 +303,18 @@ def app() -> None:
         from mc_emerald_trainer.train.masker import MaskOptions
         from mc_emerald_trainer.train.run import run_train
 
-        mask_only_non_air = True
-        if bool(args.mask_allow_air):
-            mask_only_non_air = False
+        itemswapper_dir: str | None = None
+        if float(args.palette_loss_weight) > 0:
+            if str(args.itemswapper_palettes_dir).strip().lower() == "auto":
+                auto = _auto_find_itemswapper_v2_dir(project_root)
+                if auto is None:
+                    raise SystemExit(
+                        "palette_loss_weight>0 但未能自动定位 ItemSwapper palettes 目录；"
+                        "请显式传入 --itemswapper-palettes-dir"
+                    )
+                itemswapper_dir = str(auto)
+            else:
+                itemswapper_dir = str(_resolve_path_maybe_under_root(str(args.itemswapper_palettes_dir), project_root))
 
         exported = run_train(
             base_model_dir=Path(args.base_model_dir),
@@ -244,11 +324,26 @@ def app() -> None:
             options=TrainOptions(
                 learning_rate=float(args.lr),
                 weight_decay=float(args.weight_decay),
+                warmup_steps=int(args.warmup_steps),
                 seed=int(args.seed),
+                itemswapper_palettes_dir=itemswapper_dir,
+                palette_loss_weight=float(args.palette_loss_weight),
+                palette_pairs_per_step=int(args.palette_pairs_per_step),
                 mask=MaskOptions(
-                    min_masked_blocks=int(args.min_mask),
-                    max_masked_blocks=int(args.max_mask),
-                    mask_only_non_air=bool(mask_only_non_air),
+                    enable_layer_masks=bool(args.layer_masks),
+                    enable_major_mask=bool(args.major_mask),
+                    enable_roof_mask=bool(args.roof_mask),
+                    rare_protect_min_count=int(args.rare_protect_n),
+                    layer_min_remaining_non_air_ratio=float(args.layer_min_remaining_non_air),
+                    layer_max_remaining_non_air_ratio=float(args.layer_max_remaining_non_air),
+                    major_topk=int(args.major_topk),
+                    major_min_masked_blocks=int(args.major_min_mask),
+                    major_max_masked_blocks=int(args.major_max_mask),
+                    roof_min_masked_blocks=int(args.roof_min_mask),
+                    roof_max_masked_blocks=int(args.roof_max_mask),
+                    legacy_min_masked_blocks=int(args.min_mask),
+                    legacy_max_masked_blocks=int(args.max_mask),
+                    legacy_mask_only_non_air=(not bool(args.mask_allow_air)),
                 ),
             ),
             max_epochs=int(args.epochs),
@@ -257,6 +352,8 @@ def app() -> None:
             grad_accum=int(args.grad_accum),
             device=str(args.device),
             precision=str(args.precision),
+            log_every_n_steps=int(args.log_every_n_steps),
+            gradient_clip_val=(None if float(args.grad_clip_val) <= 0 else float(args.grad_clip_val)),
         )
         print(f"导出完成: {exported}")
         return

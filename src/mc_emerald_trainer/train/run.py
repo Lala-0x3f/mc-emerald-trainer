@@ -56,6 +56,9 @@ def run_train(
     grad_accum: int,
     device: str,
     precision: str,
+    log_every_n_steps: int = 10,
+    gradient_clip_val: float | None = None,
+    extra_callbacks: list[L.Callback] | None = None,
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -63,6 +66,8 @@ def run_train(
     resolved_precision = _resolve_precision(resolved_device, precision)
 
     model = TransformerMinecraftStructureGenerator.from_pretrained(base_model_dir, map_location="cpu")
+    # from_pretrained() 默认返回 eval 模式；训练时显式切回 train，避免 Lightning 报警并确保 Dropout 等行为正确。
+    model.train()
     module = TrainLightningModule(model, options=options)
 
     train_ds = Hdf5StructuresDataset(Hdf5Split(file_path=dataset_hdf5, split="train", dataset_name=dataset_name))
@@ -105,15 +110,22 @@ def run_train(
         },
     )
 
+    callbacks: list[L.Callback] = [ckpt, lr_mon, prog]
+    if extra_callbacks:
+        callbacks.extend(extra_callbacks)
+
     trainer = L.Trainer(
         max_epochs=max_epochs,
         logger=logger,
-        callbacks=[ckpt, lr_mon, prog],
-        log_every_n_steps=10,
+        callbacks=callbacks,
+        log_every_n_steps=max(int(log_every_n_steps), 1),
         accelerator="gpu" if resolved_device == "cuda" else "cpu",
         devices=1,
         precision=resolved_precision,
         accumulate_grad_batches=max(int(grad_accum), 1),
+        gradient_clip_val=(None if gradient_clip_val is None or float(gradient_clip_val) <= 0 else float(gradient_clip_val)),
+        enable_progress_bar=False,
+        enable_model_summary=False,
     )
     trainer.fit(module, train_dataloaders=train_loader, val_dataloaders=val_loader)
 
@@ -124,4 +136,3 @@ def run_train(
         encoding="utf-8",
     )
     return exported
-

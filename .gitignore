@@ -11,3 +11,4 @@ runs/
 models/
 data/
 schems/
+.hf_cache/
